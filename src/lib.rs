@@ -178,11 +178,11 @@ pub fn concat_files(files: &[ProcessedFile], config: &YekConfig) -> anyhow::Resu
 
     accumulated += tree_header_size;
 
-    // Sort by priority (asc) and file_index (asc)
+    // Sort by priority (desc) and rel_path (asc), so the cap drops the least important files
     let mut sorted_files: Vec<_> = files.iter().collect();
     sorted_files.sort_by(|a, b| {
-        a.priority
-            .cmp(&b.priority)
+        b.priority
+            .cmp(&a.priority)
             .then_with(|| a.rel_path.cmp(&b.rel_path))
     });
 
@@ -217,10 +217,11 @@ pub fn concat_files(files: &[ProcessedFile], config: &YekConfig) -> anyhow::Resu
         if accumulated + content_size <= cap {
             accumulated += content_size;
             files_to_include.push(file);
-        } else {
-            break;
         }
     }
+
+    // The most important files come last in the output
+    files_to_include.sort_by_key(|file| file.priority);
 
     let main_content = if config.json {
         // JSON array of objects

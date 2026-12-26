@@ -995,6 +995,93 @@ mod lib_tests {
         assert!(output.contains("Short") || output.len() < 100);
     }
 
+    /// Files of 60 bytes each: a.txt and b.txt share a priority, high.txt is above them
+    fn files_for_cap() -> Vec<ProcessedFile> {
+        vec![
+            ProcessedFile::new("a.txt".to_string(), "a".repeat(60), 1, 0),
+            ProcessedFile::new("b.txt".to_string(), "b".repeat(60), 1, 1),
+            ProcessedFile::new("high.txt".to_string(), "h".repeat(60), 100, 0),
+        ]
+    }
+
+    #[test]
+    fn test_concat_files_max_size_keeps_most_important_file() {
+        let mut config = create_test_config(vec![".".to_string()]);
+        config.max_size = "100B".to_string(); // Fits only one file
+
+        let output = concat_files(&files_for_cap(), &config).unwrap();
+        assert!(output.contains("high.txt"), "{output}");
+        assert!(!output.contains("a.txt"), "{output}");
+        assert!(!output.contains("b.txt"), "{output}");
+    }
+
+    #[test]
+    fn test_concat_files_token_limit_keeps_most_important_file() {
+        let mut config = create_test_config(vec![".".to_string()]);
+        config.token_mode = true;
+        config.tokens = "40".to_string(); // Fits only one file
+        let files = vec![
+            ProcessedFile::new("low.txt".to_string(), "low word ".repeat(12), 1, 0),
+            ProcessedFile::new("high.txt".to_string(), "high word ".repeat(12), 100, 0),
+        ];
+
+        let output = concat_files(&files, &config).unwrap();
+        assert!(output.contains("high.txt"), "{output}");
+        assert!(!output.contains("low.txt"), "{output}");
+    }
+
+    #[test]
+    fn test_concat_files_max_size_keeps_output_order() {
+        let mut config = create_test_config(vec![".".to_string()]);
+        config.max_size = "130B".to_string(); // Fits two files
+
+        // Between equal priorities the first path wins, and high.txt still comes last
+        let output = concat_files(&files_for_cap(), &config).unwrap();
+        assert!(!output.contains("b.txt"), "{output}");
+        assert!(output.find("a.txt").unwrap() < output.find("high.txt").unwrap());
+    }
+
+    #[test]
+    fn test_concat_files_skips_important_file_larger_than_max_size() {
+        let mut config = create_test_config(vec![".".to_string()]);
+        config.max_size = "100B".to_string();
+        let mut files = files_for_cap();
+        files.push(ProcessedFile::new(
+            "huge.txt".to_string(),
+            "x".repeat(500),
+            200,
+            0,
+        ));
+
+        let output = concat_files(&files, &config).unwrap();
+        assert!(!output.contains("huge.txt"), "{output}");
+        assert!(output.contains("high.txt"), "{output}");
+    }
+
+    #[test]
+    fn test_concat_files_keeps_files_after_one_that_does_not_fit() {
+        let mut files = files_for_cap();
+        files.push(ProcessedFile::new(
+            "huge.txt".to_string(),
+            "x y ".repeat(500),
+            50, // Right after high.txt
+            0,
+        ));
+
+        for token_mode in [false, true] {
+            let mut config = create_test_config(vec![".".to_string()]);
+            config.token_mode = token_mode;
+            config.max_size = "200B".to_string();
+            config.tokens = "200".to_string();
+
+            let output = concat_files(&files, &config).unwrap();
+            assert!(!output.contains("huge.txt"), "{output}");
+            for path in ["a.txt", "b.txt", "high.txt"] {
+                assert!(output.contains(path), "{path} missing: {output}");
+            }
+        }
+    }
+
     #[test]
     fn test_serialize_repo_with_debug_logging() {
         init_tracing();
