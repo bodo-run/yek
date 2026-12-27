@@ -178,6 +178,20 @@ pub fn concat_files(files: &[ProcessedFile], config: &YekConfig) -> anyhow::Resu
 
     accumulated += tree_header_size;
 
+    // Decode template escapes before inserting paths or source text. Token accounting
+    // and output must use the same rendering, including any literal backslashes.
+    let template = config
+        .output_template
+        .as_deref()
+        .map(|s| s.replace("\\\\\n", "\n").replace("\\\\n", "\n"));
+    let render_text = |path: &str, content: &str| {
+        template
+            .as_deref()
+            .expect("output_template should be set")
+            .replace("FILE_PATH", path)
+            .replace("FILE_CONTENT", content)
+    };
+
     // Sort by priority (desc) and rel_path (asc), so the cap drops the least important files
     let mut sorted_files: Vec<_> = files.iter().collect();
     sorted_files.sort_by(|a, b| {
@@ -198,15 +212,7 @@ pub fn concat_files(files: &[ProcessedFile], config: &YekConfig) -> anyhow::Resu
                 }))
                 .map_err(|e| anyhow!("Failed to serialize JSON: {}", e))?
             } else {
-                config
-                    .output_template
-                    .as_ref()
-                    .expect("output_template should be set")
-                    .replace("FILE_PATH", &file.rel_path)
-                    .replace("FILE_CONTENT", &content)
-                    // Handle both literal "\n" and escaped "\\n"
-                    .replace("\\\\\n", "\n") // First handle escaped newline
-                    .replace("\\\\n", "\n") // Then handle escaped \n sequence
+                render_text(&file.rel_path, &content)
             };
             count_tokens(&formatted)
         } else {
@@ -243,15 +249,7 @@ pub fn concat_files(files: &[ProcessedFile], config: &YekConfig) -> anyhow::Resu
             .iter()
             .map(|f| {
                 let content = format_content_with_line_numbers(&f.content, config.line_numbers);
-                config
-                    .output_template
-                    .as_ref()
-                    .expect("output_template should be set")
-                    .replace("FILE_PATH", &f.rel_path)
-                    .replace("FILE_CONTENT", &content)
-                    // Handle both literal "\n" and escaped "\\n"
-                    .replace("\\\\\n", "\n") // First handle escaped newline
-                    .replace("\\\\n", "\n") // Then handle escaped \n sequence
+                render_text(&f.rel_path, &content)
             })
             .collect::<Vec<_>>()
             .join("\n")

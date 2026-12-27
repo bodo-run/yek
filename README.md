@@ -195,7 +195,7 @@ Options:
 - `--line-numbers` - Include line numbers in the output for each file
 - `--output-dir [<OUTPUT_DIR>]` - Directory to write output files. If not specified and not streaming, uses temp directory
 - `--output-name [<OUTPUT_NAME>]` - Specific filename for output. If specified, writes to current directory with this name
-- `--output-template [<OUTPUT_TEMPLATE>]` - Template for formatting output. Use `FILE_PATH` and `FILE_CONTENT` placeholders
+- `--output-template [<OUTPUT_TEMPLATE>]` - Template for formatting output. Use `FILE_PATH` and `FILE_CONTENT` placeholders. Newline escapes are expanded only in the template. Backslashes in file paths and content are preserved and count toward the token limit.
 - `--ignore-patterns <IGNORE_PATTERNS>...` - Additional patterns to ignore (extends .gitignore and defaults)
 - `--unignore-patterns <UNIGNORE_PATTERNS>...` - Patterns to override built-in ignore rules
 - `-t, --tree-header` - Include a directory tree at the beginning of output (incompatible with JSON)
