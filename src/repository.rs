@@ -186,7 +186,7 @@ impl GitOperations for RealGitOperations {
 
             // Walk the tree to get file paths
             tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
-                if let Some(name) = entry.name() {
+                if let Ok(name) = entry.name() {
                     if entry.kind() == Some(git2::ObjectType::Blob) {
                         let full_path = format!("{}{}", root, name);
                         commit_times.entry(full_path).or_insert(time);
