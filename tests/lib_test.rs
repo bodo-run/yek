@@ -546,10 +546,30 @@ mod lib_tests {
     fn test_concat_files_empty_files() {
         init_tracing();
         let temp_dir = tempdir().unwrap();
-        let config = create_test_config(vec![temp_dir.path().to_string_lossy().to_string()]);
+        let mut config = create_test_config(vec![temp_dir.path().to_string_lossy().to_string()]);
+        config.output_template = None;
         let files = vec![];
         let output = yek::concat_files(&files, &config).unwrap();
         assert_eq!(output, "");
+    }
+
+    #[test]
+    fn test_concat_files_only_unescapes_template_newlines() {
+        let path = r"dir\\name.py";
+        let content = "print(\"\\\\n\")\n# \\\\\nnext_line()";
+        let files = [ProcessedFile::new(path.into(), content.into(), 100, 0)];
+        let mut config = YekConfig {
+            output_template: Some(r"FILE_PATH\\nFILE_CONTENT".into()),
+            ..Default::default()
+        };
+        let expected = format!("{path}\n{content}");
+        assert_eq!(concat_files(&files, &config).unwrap(), expected);
+
+        config.token_mode = true;
+        config.tokens = (count_tokens(&expected) - 1).to_string();
+        assert_eq!(concat_files(&files, &config).unwrap(), "");
+        config.tokens = count_tokens(&expected).to_string();
+        assert_eq!(concat_files(&files, &config).unwrap(), expected);
     }
 
     #[test]
