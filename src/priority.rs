@@ -162,7 +162,7 @@ pub fn get_recent_commit_times_git2(
 
         let time = commit.time().seconds() as u64;
         tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
-            if let Some(name) = entry.name() {
+            if let Ok(name) = entry.name() {
                 if entry.kind() == Some(git2::ObjectType::Blob) {
                     let full_path = format!("{}{}", root, name);
                     commit_times.entry(full_path).or_insert(time);
