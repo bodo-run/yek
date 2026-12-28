@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{anyhow, Result};
 use glob;
+use path_slash::PathExt;
 use std::{
     collections::HashMap,
     path::Path,
@@ -340,7 +341,7 @@ impl FileDiscoveryStage {
             &repo_info.root_path,
         ) {
             Ok(path) => {
-                let rel_path_str = path.to_string_lossy().to_string();
+                let rel_path_str = path.to_slash_lossy().to_string();
                 // eprintln!("DEBUG: Successfully created relative path: {}", rel_path_str);
                 rel_path_str
             }
