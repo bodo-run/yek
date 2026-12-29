@@ -206,7 +206,9 @@ impl YekConfig {
         // 1) parse from CLI and optional config file:
         let (mut cfg, config_path, _config_format) = YekConfig::parse_info();
 
+        let cli_args = CliArgPresence::from_args(std::env::args_os());
         cfg.apply_config_bool_overrides(config_path.as_deref());
+        cfg.apply_snake_case_config_overrides(config_path.as_deref(), &cli_args);
 
         // Handle version flag
         if cfg.version {
@@ -324,6 +326,96 @@ impl YekConfig {
         self.line_numbers |= config_bool(&settings, "line_numbers", "line-numbers");
         self.tree_header |= config_bool(&settings, "tree_header", "tree-header");
         self.tree_only |= config_bool(&settings, "tree_only", "tree-only");
+    }
+
+    fn apply_snake_case_config_overrides(
+        &mut self,
+        config_path: Option<&Path>,
+        cli: &CliArgPresence,
+    ) {
+        let Some(config_path) = config_path else {
+            return;
+        };
+
+        let Ok(settings) = ::config::Config::builder()
+            .add_source(::config::File::from(config_path).required(false))
+            .build()
+        else {
+            return;
+        };
+
+        if !cli.max_size {
+            if let Some(max_size) = snake_case_value::<String>(&settings, "max_size", "max-size") {
+                self.max_size = max_size;
+            }
+        }
+
+        if !cli.output_dir && self.output_dir.is_none() {
+            self.output_dir = snake_case_value(&settings, "output_dir", "output-dir");
+        }
+
+        if !cli.output_name && self.output_name.is_none() {
+            self.output_name = snake_case_value(&settings, "output_name", "output-name");
+        }
+
+        if !cli.output_template && self.output_template.is_none() {
+            self.output_template =
+                snake_case_value(&settings, "output_template", "output-template");
+        }
+
+        if self.input_paths.is_empty() {
+            if let Some(input_paths) =
+                snake_case_value::<Vec<String>>(&settings, "input_paths", "input-paths")
+            {
+                self.input_paths = input_paths;
+            }
+        }
+
+        if let Some(mut ignore_patterns) =
+            snake_case_value::<Vec<String>>(&settings, "ignore_patterns", "ignore-patterns")
+        {
+            ignore_patterns.append(&mut self.ignore_patterns);
+            self.ignore_patterns = ignore_patterns;
+        }
+
+        if let Some(mut unignore_patterns) =
+            snake_case_value::<Vec<String>>(&settings, "unignore_patterns", "unignore-patterns")
+        {
+            unignore_patterns.append(&mut self.unignore_patterns);
+            self.unignore_patterns = unignore_patterns;
+        }
+
+        if let Some(priority_rules) =
+            snake_case_value::<Vec<PriorityRule>>(&settings, "priority_rules", "priority-rules")
+        {
+            self.priority_rules = priority_rules;
+        }
+
+        if let Some(binary_extensions) =
+            snake_case_value::<Vec<String>>(&settings, "binary_extensions", "binary-extensions")
+        {
+            self.binary_extensions.extend(binary_extensions);
+        }
+
+        if let Some(git_boost_max) =
+            snake_case_value::<i32>(&settings, "git_boost_max", "git-boost-max")
+        {
+            self.git_boost_max = Some(git_boost_max);
+        }
+
+        if let Some(category_weights) = snake_case_value::<crate::category::CategoryWeights>(
+            &settings,
+            "category_weights",
+            "category-weights",
+        ) {
+            self.category_weights = Some(category_weights);
+        }
+
+        if let Some(max_git_depth) =
+            snake_case_value::<i32>(&settings, "max_git_depth", "max-git-depth")
+        {
+            self.max_git_depth = max_git_depth;
+        }
     }
 
     /// Compute a quick checksum for the input paths (files and directories).
@@ -699,6 +791,86 @@ impl YekConfig {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CliArgPresence {
+    max_size: bool,
+    output_dir: bool,
+    output_name: bool,
+    output_template: bool,
+}
+
+impl CliArgPresence {
+    fn from_args<I, T>(args: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+        T: AsRef<std::ffi::OsStr>,
+    {
+        let mut presence = Self::default();
+        let mut iter = args.into_iter().skip(1);
+        let mut skipping_multi = false;
+
+        while let Some(arg) = iter.next() {
+            let Some(arg) = arg.as_ref().to_str() else {
+                continue;
+            };
+
+            if arg == "--" {
+                break;
+            }
+
+            if skipping_multi {
+                if !arg.starts_with('-') {
+                    continue;
+                }
+                skipping_multi = false;
+            }
+
+            match arg {
+                "--max-size" => {
+                    presence.max_size = true;
+                    let _ = iter.next();
+                }
+                "--output-dir" => {
+                    presence.output_dir = true;
+                    let _ = iter.next();
+                }
+                "--output-name" => {
+                    presence.output_name = true;
+                    let _ = iter.next();
+                }
+                "--output-template" => {
+                    presence.output_template = true;
+                    let _ = iter.next();
+                }
+                "--config-file" | "--tokens" => {
+                    let _ = iter.next();
+                }
+                "--ignore-patterns" | "--unignore-patterns" => {
+                    skipping_multi = true;
+                }
+                _ if arg.starts_with("--max-size=") => presence.max_size = true,
+                _ if arg.starts_with("--output-dir=") => presence.output_dir = true,
+                _ if arg.starts_with("--output-name=") => presence.output_name = true,
+                _ if arg.starts_with("--output-template=") => presence.output_template = true,
+                _ => {}
+            }
+        }
+
+        presence
+    }
+}
+
+fn snake_case_value<T: serde::de::DeserializeOwned>(
+    settings: &::config::Config,
+    snake_case_key: &str,
+    kebab_case_key: &str,
+) -> Option<T> {
+    if settings.get::<::config::Value>(kebab_case_key).is_ok() {
+        return None;
+    }
+    settings.get::<T>(snake_case_key).ok()
+}
+
 fn config_bool(settings: &::config::Config, snake_case_key: &str, kebab_case_key: &str) -> bool {
     settings
         .get_bool(snake_case_key)
@@ -737,5 +909,320 @@ mod bool_config_tests {
         cfg.apply_config_bool_overrides(Some(&path));
 
         assert!(!cfg.json && !cfg.debug && !cfg.line_numbers && !cfg.tree_header && !cfg.tree_only);
+    }
+}
+
+#[cfg(test)]
+mod snake_case_config_tests {
+    use super::*;
+
+    fn baseline_config() -> YekConfig {
+        YekConfig {
+            output_template: None,
+            git_boost_max: None,
+            max_git_depth: 0,
+            ..YekConfig::default()
+        }
+    }
+
+    #[test]
+    fn detects_cli_flags_and_ignores_non_flag_positions() {
+        assert_eq!(
+            CliArgPresence::from_args(["--max-size", "src"]),
+            CliArgPresence::default()
+        );
+        assert_eq!(
+            CliArgPresence::from_args(["yek", "--max-size", "10MB"]),
+            CliArgPresence {
+                max_size: true,
+                ..CliArgPresence::default()
+            }
+        );
+        assert_eq!(
+            CliArgPresence::from_args([
+                "yek",
+                "--max-size=10MB",
+                "--output-dir=out",
+                "--output-name=file.txt",
+                "--output-template=--max-size FILE_PATH FILE_CONTENT",
+            ]),
+            CliArgPresence {
+                max_size: true,
+                output_dir: true,
+                output_name: true,
+                output_template: true,
+            }
+        );
+        assert_eq!(
+            CliArgPresence::from_args([
+                "yek",
+                "--config-file",
+                "foo.yaml",
+                "--tokens",
+                "100k",
+                "--ignore-patterns",
+                "dist/**",
+                "build/**",
+                "--output-dir",
+                "out",
+                "--unignore-patterns",
+                "keep.txt",
+                "--output-name",
+                "a.txt",
+                "--output-template",
+                "FILE_PATH\nFILE_CONTENT",
+                "--",
+                "--max-size",
+            ]),
+            CliArgPresence {
+                max_size: false,
+                output_dir: true,
+                output_name: true,
+                output_template: true,
+            }
+        );
+        assert_eq!(
+            CliArgPresence::from_args(["yek", "--output-dir", "--max-size"]),
+            CliArgPresence {
+                output_dir: true,
+                ..CliArgPresence::default()
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_arg_presence_handles_non_utf8_os_args() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let args = vec![
+            OsString::from("yek"),
+            OsString::from_vec(vec![0xff, 0xfe]),
+            OsString::from("--max-size"),
+            OsString::from("10MB"),
+        ];
+        assert_eq!(
+            CliArgPresence::from_args(args),
+            CliArgPresence {
+                max_size: true,
+                ..CliArgPresence::default()
+            }
+        );
+    }
+
+    #[test]
+    fn applies_snake_case_keys_from_yaml_toml_and_json() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let yaml_path = dir.path().join("yek.yaml");
+        fs::write(
+            &yaml_path,
+            r#"
+max_size: "128KB"
+output_dir: "/tmp/yek-out"
+output_name: "bundle.txt"
+output_template: "=== FILE_PATH ===\nFILE_CONTENT"
+input_paths:
+  - "src"
+ignore_patterns:
+  - "docs/**"
+unignore_patterns:
+  - "docs/keep.md"
+priority_rules:
+  - pattern: "^src/"
+    score: 250
+binary_extensions:
+  - ".custombin"
+git_boost_max: 42
+category_weights:
+  source: 30
+  test: 12
+  configuration: 4
+  documentation: 8
+  other: 2
+max_git_depth: 25
+"#,
+        )
+        .unwrap();
+
+        let mut cfg = baseline_config();
+        cfg.ignore_patterns = vec!["cli/**".to_string()];
+        cfg.unignore_patterns = vec!["cli.keep".to_string()];
+        cfg.apply_snake_case_config_overrides(Some(&yaml_path), &CliArgPresence::default());
+
+        assert_eq!(cfg.max_size, "128KB");
+        assert_eq!(cfg.output_dir.as_deref(), Some("/tmp/yek-out"));
+        assert_eq!(cfg.output_name.as_deref(), Some("bundle.txt"));
+        assert_eq!(
+            cfg.output_template.as_deref(),
+            Some("=== FILE_PATH ===\nFILE_CONTENT")
+        );
+        assert_eq!(cfg.input_paths, vec!["src"]);
+        assert_eq!(cfg.ignore_patterns, vec!["docs/**", "cli/**"]);
+        assert_eq!(cfg.unignore_patterns, vec!["docs/keep.md", "cli.keep"]);
+        assert_eq!(
+            cfg.priority_rules,
+            vec![PriorityRule {
+                pattern: "^src/".to_string(),
+                score: 250,
+            }]
+        );
+        assert!(cfg.binary_extensions.contains(&".custombin".to_string()));
+        assert_eq!(cfg.git_boost_max, Some(42));
+        let weights = cfg.category_weights.unwrap();
+        assert_eq!(weights.source, 30);
+        assert_eq!(weights.test, 12);
+        assert_eq!(weights.configuration, 4);
+        assert_eq!(weights.documentation, 8);
+        assert_eq!(weights.other, 2);
+        assert_eq!(cfg.max_git_depth, 25);
+
+        let toml_path = dir.path().join("yek.toml");
+        fs::write(
+            &toml_path,
+            r#"
+max_size = "64KB"
+output_dir = "/tmp/toml-out"
+ignore_patterns = ["tmp/**"]
+max_git_depth = 15
+
+[[priority_rules]]
+pattern = "^lib/"
+score = 120
+
+[category_weights]
+source = 25
+test = 11
+configuration = 6
+documentation = 9
+other = 3
+"#,
+        )
+        .unwrap();
+        let mut toml_cfg = baseline_config();
+        toml_cfg.apply_snake_case_config_overrides(Some(&toml_path), &CliArgPresence::default());
+        assert_eq!(toml_cfg.max_size, "64KB");
+        assert_eq!(toml_cfg.output_dir.as_deref(), Some("/tmp/toml-out"));
+        assert_eq!(toml_cfg.ignore_patterns, vec!["tmp/**"]);
+        assert_eq!(toml_cfg.max_git_depth, 15);
+        assert_eq!(toml_cfg.priority_rules.len(), 1);
+        assert_eq!(toml_cfg.category_weights.unwrap().source, 25);
+
+        let json_path = dir.path().join("yek.json");
+        fs::write(
+            &json_path,
+            r#"{
+                "max_size": "32KB",
+                "output_name": "out.json.txt",
+                "input_paths": ["pkg"],
+                "git_boost_max": 77
+            }"#,
+        )
+        .unwrap();
+        let mut json_cfg = baseline_config();
+        json_cfg.apply_snake_case_config_overrides(Some(&json_path), &CliArgPresence::default());
+        assert_eq!(json_cfg.max_size, "32KB");
+        assert_eq!(json_cfg.output_name.as_deref(), Some("out.json.txt"));
+        assert_eq!(json_cfg.input_paths, vec!["pkg"]);
+        assert_eq!(json_cfg.git_boost_max, Some(77));
+    }
+
+    #[test]
+    fn preserves_cli_and_kebab_case_precedence_including_null_and_empty_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yek.yaml");
+        fs::write(
+            &path,
+            r#"
+max-size: null
+max_size: "10B"
+output-dir: null
+output_dir: "/tmp/snake-dir"
+output_name: "snake.txt"
+output_template: "SNAKE FILE_PATH FILE_CONTENT"
+input-paths: []
+input_paths:
+  - "snake_input"
+ignore-patterns: []
+ignore_patterns:
+  - "snake/**"
+unignore-patterns: []
+unignore_patterns:
+  - "snake.keep"
+priority-rules: []
+priority_rules:
+  - pattern: "^snake/"
+    score: 500
+binary-extensions: []
+binary_extensions:
+  - ".snake"
+git-boost-max: null
+git_boost_max: 55
+category-weights: null
+category_weights:
+  source: 99
+  test: 1
+  configuration: 1
+  documentation: 1
+  other: 1
+max-git-depth: 0
+max_git_depth: 50
+"#,
+        )
+        .unwrap();
+
+        let mut cfg = baseline_config();
+        let cli = CliArgPresence {
+            max_size: true,
+            output_dir: false,
+            output_name: true,
+            output_template: true,
+        };
+        cfg.apply_snake_case_config_overrides(Some(&path), &cli);
+
+        assert_eq!(cfg.max_size, "10MB");
+        assert_eq!(cfg.output_dir, None);
+        assert_eq!(cfg.output_name, None);
+        assert_eq!(cfg.output_template, None);
+        assert!(cfg.input_paths.is_empty());
+        assert!(cfg.ignore_patterns.is_empty());
+        assert!(cfg.unignore_patterns.is_empty());
+        assert!(cfg.priority_rules.is_empty());
+        assert!(!cfg.binary_extensions.contains(&".snake".to_string()));
+        assert_eq!(cfg.git_boost_max, None);
+        assert!(cfg.category_weights.is_none());
+        assert_eq!(cfg.max_git_depth, 0);
+
+        // Explicit CLI --max-size 10MB also wins when max-size is absent from config.
+        let max_size_only = dir.path().join("max-size.yaml");
+        fs::write(&max_size_only, "max_size: \"10B\"\n").unwrap();
+        let mut cli_cfg = baseline_config();
+        cli_cfg.apply_snake_case_config_overrides(
+            Some(&max_size_only),
+            &CliArgPresence {
+                max_size: true,
+                ..CliArgPresence::default()
+            },
+        );
+        assert_eq!(cli_cfg.max_size, "10MB");
+    }
+
+    #[test]
+    fn ignores_missing_or_malformed_snake_case_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yek.yaml");
+        fs::write(&path, "max_size: [").unwrap();
+
+        let mut cfg = baseline_config();
+        cfg.apply_snake_case_config_overrides(None, &CliArgPresence::default());
+        cfg.apply_snake_case_config_overrides(Some(&path), &CliArgPresence::default());
+
+        assert_eq!(cfg.max_size, "10MB");
+        assert_eq!(cfg.output_dir, None);
+        assert_eq!(cfg.output_name, None);
+        assert_eq!(cfg.output_template, None);
+        assert!(cfg.input_paths.is_empty());
+        assert_eq!(cfg.max_git_depth, 0);
     }
 }

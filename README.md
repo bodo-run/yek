@@ -214,7 +214,7 @@ You can place a file called `yek.yaml` at your project root or pass a custom pat
 
 ### Configurable Options
 
-Most CLI options can be configured in the config file. The following options can be set:
+Most CLI options can be configured in the config file. Config keys accept both `snake_case` and `kebab-case`, with `kebab-case` taking precedence when both are present. The following options can be set:
 
 **File Processing:**
 - `max_size` - Size limit (same as `--max-size`)
