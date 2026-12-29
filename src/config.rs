@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use bytesize::ByteSize;
 use clap_config_file::ClapConfigFile;
 use sha2::{Digest, Sha256};
-use std::io::{self, BufRead, BufReader, IsTerminal};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read};
 use std::{fs, path::Path, process::Command, str::FromStr, time::UNIX_EPOCH};
 
 use crate::{
@@ -25,6 +25,14 @@ pub struct YekConfig {
     /// Input files and/or directories to process
     #[config_arg(positional)]
     pub input_paths: Vec<String>,
+
+    /// Glob patterns for input file selection (resolved relative to the working directory)
+    #[config_arg(accept_from = "config_only")]
+    pub input_patterns: Vec<String>,
+
+    /// Read NUL-delimited explicit file paths from a file or stdin (`-`)
+    #[config_arg(long = "input-list")]
+    pub input_list: Option<String>,
 
     /// Print version of yek
     #[config_arg(long = "version", short = 'V')]
@@ -117,6 +125,8 @@ impl Default for YekConfig {
     fn default() -> Self {
         Self {
             input_paths: Vec::new(),
+            input_patterns: Vec::new(),
+            input_list: None,
             version: false,
             update: false,
             max_size: "10MB".to_string(),
@@ -155,6 +165,42 @@ impl YekConfig {
             output_dir: Some(output_dir),
             ..Default::default()
         }
+    }
+
+    /// Merge `input_patterns` and `--input-list` paths into `input_paths`.
+    pub fn apply_extended_inputs(&mut self) -> Result<()> {
+        if !self.input_patterns.is_empty() {
+            self.input_paths.extend(self.input_patterns.clone());
+        }
+
+        if let Some(ref list_source) = self.input_list {
+            let listed = Self::read_nul_delimited_paths(list_source)?;
+            self.input_paths.extend(listed);
+        }
+
+        Ok(())
+    }
+
+    /// Read NUL-delimited paths from a file path or stdin when `source` is `-`.
+    pub fn read_nul_delimited_paths(source: &str) -> Result<Vec<String>> {
+        let mut bytes = Vec::new();
+        if source == "-" {
+            io::stdin()
+                .read_to_end(&mut bytes)
+                .map_err(|e| anyhow!("input-list: failed to read stdin: {e}"))?;
+        } else {
+            bytes =
+                fs::read(source).map_err(|e| anyhow!("input-list: cannot read '{source}': {e}"))?;
+        }
+
+        bytes
+            .split(|b| *b == 0)
+            .filter(|chunk| !chunk.is_empty())
+            .map(|chunk| {
+                String::from_utf8(chunk.to_vec())
+                    .map_err(|e| anyhow!("input-list: invalid UTF-8 in path: {e}"))
+            })
+            .collect::<Result<Vec<_>>>()
     }
 
     /// Read input paths from stdin, filtering out empty lines and trimming whitespace
@@ -207,6 +253,12 @@ impl YekConfig {
         let (mut cfg, config_path, _config_format) = YekConfig::parse_info();
 
         cfg.apply_config_bool_overrides(config_path.as_deref());
+        cfg.apply_config_input_patterns_override(config_path.as_deref());
+
+        if let Err(e) = cfg.apply_extended_inputs() {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
 
         // Handle version flag
         if cfg.version {
@@ -236,8 +288,8 @@ impl YekConfig {
             cfg.output_template = Some(DEFAULT_OUTPUT_TEMPLATE.to_string());
         }
 
-        // Check if we should read input paths from stdin
-        if cfg.input_paths.is_empty() {
+        // Check if we should read input paths from stdin (legacy line-based paths)
+        if cfg.input_paths.is_empty() && cfg.input_list.is_none() {
             if !std::io::stdin().is_terminal() {
                 // Read file paths from stdin (one per line)
                 match cfg.read_input_paths_from_stdin() {
@@ -305,6 +357,29 @@ impl YekConfig {
         }
 
         cfg
+    }
+
+    fn apply_config_input_patterns_override(&mut self, config_path: Option<&Path>) {
+        if !self.input_patterns.is_empty() {
+            return;
+        }
+
+        let Some(config_path) = config_path else {
+            return;
+        };
+
+        let Ok(settings) = ::config::Config::builder()
+            .add_source(::config::File::from(config_path).required(false))
+            .build()
+        else {
+            return;
+        };
+
+        if let Ok(patterns) = settings.get::<Vec<String>>("input_patterns") {
+            self.input_patterns = patterns;
+        } else if let Ok(patterns) = settings.get::<Vec<String>>("input-patterns") {
+            self.input_patterns = patterns;
+        }
     }
 
     fn apply_config_bool_overrides(&mut self, config_path: Option<&Path>) {
@@ -440,6 +515,11 @@ impl YekConfig {
         for pattern in &self.ignore_patterns {
             glob::Pattern::new(pattern)
                 .map_err(|e| anyhow!("ignore_patterns: Invalid pattern '{}': {}", pattern, e))?;
+        }
+
+        for pattern in &self.input_patterns {
+            glob::Pattern::new(pattern)
+                .map_err(|e| anyhow!("input_patterns: Invalid pattern '{pattern}': {e}"))?;
         }
 
         // Validate priority rules
@@ -704,6 +784,35 @@ fn config_bool(settings: &::config::Config, snake_case_key: &str, kebab_case_key
         .get_bool(snake_case_key)
         .or_else(|_| settings.get_bool(kebab_case_key))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod input_list_tests {
+    use super::*;
+
+    #[test]
+    fn parses_nul_delimited_paths_from_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let list_path = temp.path().join("list");
+        fs::write(&list_path, b"a.txt\0b/c.txt\0").unwrap();
+
+        let paths = YekConfig::read_nul_delimited_paths(list_path.to_str().unwrap()).unwrap();
+        assert_eq!(paths, vec!["a.txt".to_string(), "b/c.txt".to_string()]);
+    }
+
+    #[test]
+    fn apply_extended_inputs_merges_patterns_and_positional() {
+        let mut cfg = YekConfig {
+            input_paths: vec!["explicit.txt".to_string()],
+            input_patterns: vec!["src/**/*.rs".to_string()],
+            ..Default::default()
+        };
+        cfg.apply_extended_inputs().unwrap();
+        assert_eq!(
+            cfg.input_paths,
+            vec!["explicit.txt".to_string(), "src/**/*.rs".to_string()]
+        );
+    }
 }
 
 #[cfg(test)]
