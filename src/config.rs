@@ -112,6 +112,9 @@ pub struct YekConfig {
     /// True if we should count tokens, not bytes (computed)
     pub token_mode: bool,
 
+    /// Explicit paths read from `--input-list` (not glob-expanded)
+    pub input_list_paths: Vec<String>,
+
     /// Final resolved output file path (only used if not streaming)
     pub output_file_full_path: Option<String>,
 
@@ -152,6 +155,7 @@ impl Default for YekConfig {
             tree_only: false,
             stream: false,
             token_mode: false,
+            input_list_paths: Vec::new(),
             output_file_full_path: None,
             max_git_depth: 100,
         }
@@ -167,7 +171,7 @@ impl YekConfig {
         }
     }
 
-    /// Merge `input_patterns` and `--input-list` paths into `input_paths`.
+    /// Merge configured `input_patterns` into `input_paths` and load `--input-list` literally.
     pub fn apply_extended_inputs(&mut self) -> Result<()> {
         if !self.input_patterns.is_empty() {
             self.input_paths.extend(self.input_patterns.clone());
@@ -175,7 +179,7 @@ impl YekConfig {
 
         if let Some(ref list_source) = self.input_list {
             let listed = Self::read_nul_delimited_paths(list_source)?;
-            self.input_paths.extend(listed);
+            self.input_list_paths.extend(listed);
         }
 
         Ok(())
@@ -289,7 +293,8 @@ impl YekConfig {
         }
 
         // Check if we should read input paths from stdin (legacy line-based paths)
-        if cfg.input_paths.is_empty() && cfg.input_list.is_none() {
+        if cfg.input_paths.is_empty() && cfg.input_list_paths.is_empty() && cfg.input_list.is_none()
+        {
             if !std::io::stdin().is_terminal() {
                 // Read file paths from stdin (one per line)
                 match cfg.read_input_paths_from_stdin() {
@@ -399,6 +404,15 @@ impl YekConfig {
         self.line_numbers |= config_bool(&settings, "line_numbers", "line-numbers");
         self.tree_header |= config_bool(&settings, "tree_header", "tree-header");
         self.tree_only |= config_bool(&settings, "tree_only", "tree-only");
+    }
+
+    /// Paths that contribute to serialization and checksums (patterns plus literal `--input-list` paths).
+    pub fn all_input_path_strings(&self) -> Vec<String> {
+        self.input_paths
+            .iter()
+            .chain(self.input_list_paths.iter())
+            .cloned()
+            .collect()
     }
 
     /// Compute a quick checksum for the input paths (files and directories).
@@ -812,6 +826,22 @@ mod input_list_tests {
             cfg.input_paths,
             vec!["explicit.txt".to_string(), "src/**/*.rs".to_string()]
         );
+        assert!(cfg.input_list_paths.is_empty());
+    }
+
+    #[test]
+    fn apply_extended_inputs_keeps_input_list_literal() {
+        let temp = tempfile::tempdir().unwrap();
+        let list_path = temp.path().join("list");
+        fs::write(&list_path, b"report[1].txt\0").unwrap();
+
+        let mut cfg = YekConfig {
+            input_list: Some(list_path.to_string_lossy().to_string()),
+            ..Default::default()
+        };
+        cfg.apply_extended_inputs().unwrap();
+        assert_eq!(cfg.input_list_paths, vec!["report[1].txt".to_string()]);
+        assert!(cfg.input_paths.is_empty());
     }
 }
 

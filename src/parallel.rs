@@ -31,14 +31,30 @@ impl ParallelFileProcessor {
 
     /// Process files in parallel with proper synchronization
     pub fn process_files_parallel(&self, base_path: &Path) -> Result<Vec<ProcessedFile>> {
+        self.process_files_at_path(base_path, true)
+    }
+
+    /// Process a path without treating `[`, `*`, or `?` as glob syntax (for `--input-list` entries).
+    pub fn process_files_literal(&self, base_path: &Path) -> Result<Vec<ProcessedFile>> {
+        self.process_files_at_path(base_path, false)
+    }
+
+    fn process_files_at_path(
+        &self,
+        base_path: &Path,
+        expand_globs: bool,
+    ) -> Result<Vec<ProcessedFile>> {
         let start_time = Instant::now();
         let mut all_processed_files = Vec::new();
 
-        // Expand globs into a list of paths
-        let expanded_paths = self.expand_globs(base_path)?;
+        let expanded_paths = if expand_globs {
+            self.expand_globs(base_path)?
+        } else {
+            vec![self.resolve_literal_path(base_path)?]
+        };
 
         // Determine the base directory for relative path calculation
-        let base_dir = self.determine_base_dir(base_path);
+        let base_dir = self.determine_base_dir(base_path, expand_globs);
 
         // Process each expanded path
         for path in expanded_paths {
@@ -96,15 +112,35 @@ impl ParallelFileProcessor {
         Ok(expanded_paths)
     }
 
+    fn resolve_literal_path(&self, path: &Path) -> Result<std::path::PathBuf> {
+        let absolute_path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| Path::new(".").to_path_buf())
+                .join(path)
+        };
+
+        if self.context.file_system.is_symlink(&absolute_path) {
+            Ok(self
+                .context
+                .file_system
+                .resolve_symlink(&absolute_path)
+                .unwrap_or(absolute_path))
+        } else {
+            Ok(absolute_path)
+        }
+    }
+
     /// Determine the base directory for relative path calculations
-    fn determine_base_dir(&self, base_path: &Path) -> std::path::PathBuf {
+    fn determine_base_dir(&self, base_path: &Path, expand_globs: bool) -> std::path::PathBuf {
         if let Some(shared_base_dir) = self.calculate_shared_base_dir() {
             return shared_base_dir;
         }
 
         let path_str = base_path.to_string_lossy();
 
-        if Self::is_glob_pattern(&path_str) {
+        if expand_globs && Self::is_glob_pattern(&path_str) {
             // For glob patterns, use current directory to ensure unique paths across different sources
             std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf())
         } else if base_path.is_file() {
@@ -465,15 +501,11 @@ pub fn normalize_path(path: &Path, base: &Path) -> String {
         .to_string()
 }
 
-/// Legacy function for backward compatibility - delegates to new implementation
-pub fn process_files_parallel(
+fn processing_context_from_config(
     base_path: &Path,
     config: &crate::config::YekConfig,
-    _boost_map: &HashMap<String, i32>,
-) -> Result<Vec<ProcessedFile>> {
-    // This is a temporary bridge - in the final implementation,
-    // this would be replaced with the new pipeline-based approach
-    let processor = ParallelFileProcessor::new(ProcessingContext::new(
+) -> ProcessingContext {
+    ProcessingContext::new(
         InputConfig {
             input_paths: config.input_paths.clone(),
             ignore_patterns: config
@@ -497,7 +529,25 @@ pub fn process_files_parallel(
         },
         crate::models::RepositoryInfo::new(base_path.to_path_buf(), false), // TODO: Proper repo info
         Arc::new(crate::repository::RealFileSystem),
-    ));
+    )
+}
 
+/// Legacy function for backward compatibility - delegates to new implementation
+pub fn process_files_parallel(
+    base_path: &Path,
+    config: &crate::config::YekConfig,
+    _boost_map: &HashMap<String, i32>,
+) -> Result<Vec<ProcessedFile>> {
+    let processor = ParallelFileProcessor::new(processing_context_from_config(base_path, config));
     processor.process_files_parallel(base_path)
+}
+
+/// Process an explicit path from `--input-list` without glob expansion.
+pub fn process_files_parallel_literal(
+    base_path: &Path,
+    config: &crate::config::YekConfig,
+    _boost_map: &HashMap<String, i32>,
+) -> Result<Vec<ProcessedFile>> {
+    let processor = ParallelFileProcessor::new(processing_context_from_config(base_path, config));
+    processor.process_files_literal(base_path)
 }

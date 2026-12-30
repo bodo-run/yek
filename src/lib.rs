@@ -26,7 +26,6 @@ pub mod tree;
 
 use config::YekConfig;
 use models::ProcessedFile;
-use parallel::process_files_parallel;
 use priority::compute_recentness_boost;
 use tree::generate_tree;
 
@@ -64,7 +63,11 @@ pub fn serialize_repo(config: &YekConfig) -> Result<(String, Vec<ProcessedFile>)
     // Validate input paths and warn about non-existent ones
     let mut non_existent_paths = Vec::new();
 
-    for path_str in &config.input_paths {
+    let all_explicit_paths = config
+        .input_paths
+        .iter()
+        .chain(config.input_list_paths.iter());
+    for path_str in all_explicit_paths {
         let path = Path::new(path_str);
         // Check if path exists as a file, directory, or could be a glob pattern
         if !path.exists() && !path_str.contains('*') && !path_str.contains('?') {
@@ -82,7 +85,9 @@ pub fn serialize_repo(config: &YekConfig) -> Result<(String, Vec<ProcessedFile>)
     // Gather commit times from each input path that is a directory
     let combined_commit_times = config
         .input_paths
-        .par_iter()
+        .iter()
+        .chain(config.input_list_paths.iter())
+        .par_bridge()
         .filter_map(|path_str| {
             let repo_path = Path::new(path_str);
             if repo_path.is_dir() {
@@ -102,19 +107,32 @@ pub fn serialize_repo(config: &YekConfig) -> Result<(String, Vec<ProcessedFile>)
         compute_recentness_boost(&combined_commit_times, config.git_boost_max.unwrap_or(100));
 
     // Process files in parallel for each input path
-    let merged_files = config
+    let pattern_files = config
         .input_paths
         .par_iter()
         .map(|path_str| {
             let path = Path::new(path_str);
-            process_files_parallel(path, config, &recentness_boost)
+            parallel::process_files_parallel(path, config, &recentness_boost)
         })
         .collect::<Result<Vec<Vec<ProcessedFile>>>>()?
         .into_iter()
         .flatten()
         .collect::<Vec<ProcessedFile>>();
 
-    let mut files = merged_files;
+    let list_files = config
+        .input_list_paths
+        .par_iter()
+        .map(|path_str| {
+            let path = Path::new(path_str);
+            parallel::process_files_parallel_literal(path, config, &recentness_boost)
+        })
+        .collect::<Result<Vec<Vec<ProcessedFile>>>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<ProcessedFile>>();
+
+    let mut files = pattern_files;
+    files.extend(list_files);
 
     // Sort final (priority asc, then file_index asc)
     files.par_sort_by(|a, b| {

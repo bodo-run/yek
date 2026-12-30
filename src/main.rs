@@ -68,7 +68,7 @@ fn main() -> Result<()> {
         // Not streaming => run repo serialization & checksum in parallel
         let (serialization_res, checksum_res) = join(
             || serialize_repo(&full_config),
-            || YekConfig::get_checksum(&full_config.input_paths),
+            || YekConfig::get_checksum(&full_config.all_input_path_strings()),
         );
 
         // Handle both results
