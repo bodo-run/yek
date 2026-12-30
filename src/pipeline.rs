@@ -45,6 +45,9 @@ impl ProcessingContext {
         repository_info: RepositoryInfo,
         file_system: Arc<dyn FileSystem + Send + Sync>,
     ) -> Self {
+        let mut processing_config = processing_config;
+        processing_config.compiled_priority_rules =
+            crate::priority::CompiledPriorityRules::new(&processing_config.priority_rules);
         Self {
             input_config: Arc::new(input_config),
             output_config: Arc::new(output_config),
@@ -523,14 +526,10 @@ impl FileDiscoveryStage {
     ) -> i32 {
         let mut priority = 0;
 
-        // Apply priority rules
-        for rule in &context.processing_config.priority_rules {
-            if let Ok(regex) = regex::Regex::new(&rule.pattern) {
-                if regex.is_match(rel_path) {
-                    priority += rule.score;
-                }
-            }
-        }
+        priority += context
+            .processing_config
+            .compiled_priority_rules
+            .priority_for(rel_path);
 
         // Apply git boost if available
         if let Some(commit_time) = repo_info.commit_times.get(rel_path) {
