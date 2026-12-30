@@ -198,6 +198,7 @@ Options:
 - `--output-template [<OUTPUT_TEMPLATE>]` - Template for formatting output. Use `FILE_PATH` and `FILE_CONTENT` placeholders
 - `--ignore-patterns <IGNORE_PATTERNS>...` - Additional patterns to ignore (extends .gitignore and defaults)
 - `--unignore-patterns <UNIGNORE_PATTERNS>...` - Patterns to override built-in ignore rules
+- `--input-list <FILE|->` - Read NUL-delimited explicit file paths from a file or stdin (`git ls-files -z | yek --input-list -`)
 - `-t, --tree-header` - Include a directory tree at the beginning of output (incompatible with JSON)
 - `--tree-only` - Show only the directory tree structure without file contents (incompatible with JSON)
 
@@ -233,6 +234,7 @@ Most CLI options can be configured in the config file. The following options can
 - `tree_only` - Show only directory tree (same as `--tree-only`)
 
 **Config-only Options:**
+- `input_patterns` - Glob patterns for input selection relative to the working directory (config file only)
 - `priority_rules` - File priority rules (config file only)
 - `binary_extensions` - Additional binary file extensions (config file only)
 - `git_boost_max` - Maximum Git-based priority boost (config file only)

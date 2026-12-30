@@ -178,4 +178,280 @@ mod stdin_tests {
 
         Ok(())
     }
+
+    #[test]
+    fn test_input_list_from_file_nul_delimited() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let file1_path = temp_dir.path().join("alpha.txt");
+        let file2_path = temp_dir.path().join("beta.txt");
+        fs::write(&file1_path, "Alpha content")?;
+        fs::write(&file2_path, "Beta content")?;
+
+        let list_path = temp_dir.path().join("paths.list");
+        let mut list_file = fs::File::create(&list_path)?;
+        list_file.write_all(b"alpha.txt\0beta.txt\0")?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--no-config");
+        cmd.arg("--input-list").arg(&list_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains("Alpha content"));
+        assert!(stdout.contains("Beta content"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_input_list_from_stdin_nul_delimited() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        fs::write(temp_dir.path().join("from_stdin.txt"), "Stdin list content")?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--no-config");
+        cmd.arg("--input-list").arg("-");
+        cmd.stdin(Stdio::piped());
+        cmd.stdout(Stdio::piped());
+
+        let mut child = cmd.spawn()?;
+        if let Some(stdin) = child.stdin.as_mut() {
+            stdin.write_all(b"from_stdin.txt\0")?;
+        }
+
+        let output = child.wait_with_output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains("Stdin list content"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_input_list_literal_bracket_filename() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        fs::write(temp_dir.path().join("report[1].txt"), "Bracketed report")?;
+        fs::write(temp_dir.path().join("report1.txt"), "Wrong report")?;
+
+        let list_path = temp_dir.path().join("paths.list");
+        fs::write(&list_path, "report[1].txt\0")?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--no-config");
+        cmd.arg("--input-list").arg(&list_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(
+            stdout.contains("Bracketed report"),
+            "expected bracketed file contents in output"
+        );
+        assert!(
+            !stdout.contains("Wrong report"),
+            "glob expansion must not pull in report1.txt"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_input_list_relative_paths_stay_relative_in_output(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let nested = temp_dir.path().join("nested");
+        fs::create_dir_all(&nested)?;
+        fs::write(temp_dir.path().join("root.txt"), "Root listed content")?;
+        fs::write(nested.join("listed.txt"), "Nested listed content")?;
+
+        let list_path = temp_dir.path().join("paths.list");
+        fs::write(&list_path, b"root.txt\0nested/listed.txt\0")?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--no-config");
+        cmd.arg("--input-list").arg(&list_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains(">>>> root.txt"));
+        assert!(
+            stdout.contains(">>>> nested/listed.txt"),
+            "listed paths should stay relative to cwd, got: {stdout}"
+        );
+        let abs_marker = temp_dir.path().to_string_lossy();
+        assert!(
+            !stdout.contains(abs_marker.as_ref()),
+            "output must not embed absolute host paths"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_input_list_multiple_dirs_preserve_distinct_relative_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let dir1 = temp_dir.path().join("dir_1");
+        let dir2 = temp_dir.path().join("dir_2");
+        fs::create_dir_all(&dir1)?;
+        fs::create_dir_all(&dir2)?;
+        fs::write(dir1.join("file_1"), "content one")?;
+        fs::write(dir2.join("file_1"), "content two")?;
+
+        let list_path = temp_dir.path().join("paths.list");
+        fs::write(&list_path, b"dir_1/file_1\0dir_2/file_1\0")?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--no-config");
+        cmd.arg("--input-list").arg(&list_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains(">>>> dir_1/file_1\ncontent one"));
+        assert!(stdout.contains(">>>> dir_2/file_1\ncontent two"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_input_list_preserves_positional_inputs() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        fs::write(temp_dir.path().join("positional.txt"), "Positional content")?;
+        fs::write(temp_dir.path().join("listed.txt"), "Listed content")?;
+
+        let list_path = temp_dir.path().join("paths.list");
+        fs::write(&list_path, "listed.txt\0")?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--no-config");
+        cmd.arg("positional.txt");
+        cmd.arg("--input-list").arg(&list_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(output.status.success());
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains("Positional content"));
+        assert!(stdout.contains("Listed content"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_input_patterns_double_star_glob_from_config() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp_dir = tempdir()?;
+        fs::create_dir_all(temp_dir.path().join("src/deep"))?;
+        fs::write(temp_dir.path().join("src/deep/nested.rs"), "fn nested() {}")?;
+        fs::write(temp_dir.path().join("root.md"), "# root")?;
+
+        let config_path = temp_dir.path().join("yek.yaml");
+        fs::write(
+            &config_path,
+            r#"input_patterns:
+  - "src/**/*.rs"
+"#,
+        )?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--config-file").arg(&config_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains("fn nested()"));
+        assert!(!stdout.contains("# root"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_input_patterns_from_config_respects_ignore() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        fs::create_dir_all(temp_dir.path().join("src"))?;
+        fs::write(temp_dir.path().join("src/keep.rs"), "fn keep() {}")?;
+        fs::write(temp_dir.path().join("src/skip.log"), "log data")?;
+        fs::write(
+            temp_dir.path().join("outside_cwd_only.txt"),
+            "OUTSIDE_CWD_ONLY",
+        )?;
+
+        let config_path = temp_dir.path().join("yek.yaml");
+        fs::write(
+            &config_path,
+            r#"input_patterns:
+  - "src/**/*.rs"
+ignore_patterns:
+  - "src/**/*.log"
+"#,
+        )?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--config-file").arg(&config_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains("fn keep()"));
+        assert!(!stdout.contains("log data"));
+        assert!(
+            !stdout.contains("OUTSIDE_CWD_ONLY"),
+            "input_patterns should restrict inputs, not default to cwd"
+        );
+
+        Ok(())
+    }
 }
