@@ -311,13 +311,11 @@ impl ParallelFileProcessor {
         let mut priority = 0;
 
         // Apply priority rules
-        for rule in &self.context.processing_config.priority_rules {
-            if let Ok(regex) = regex::Regex::new(&rule.pattern) {
-                if regex.is_match(rel_path) {
-                    priority += rule.score;
-                }
-            }
-        }
+        priority += self
+            .context
+            .processing_config
+            .compiled_priority_rules
+            .priority_for(rel_path);
 
         // Apply git boost if available
         if let Some(commit_time) = self.context.repository_info.commit_times.get(rel_path) {
@@ -337,12 +335,12 @@ impl ParallelFileProcessor {
         &self,
         rel_path: &str,
     ) -> (i32, crate::category::FileCategory) {
-        use crate::priority::get_file_priority_with_category;
+        use crate::priority::get_file_priority_with_compiled_rules;
 
         // Get base priority from rules and category
-        let (mut priority, category) = get_file_priority_with_category(
+        let (mut priority, category) = get_file_priority_with_compiled_rules(
             rel_path,
-            &self.context.processing_config.priority_rules,
+            &self.context.processing_config.compiled_priority_rules,
             &self.context.processing_config.category_weights,
         );
 
@@ -494,6 +492,7 @@ pub fn process_files_parallel(
             max_threads: None,
             memory_limit_mb: None,
             batch_size: 1000,
+            ..Default::default()
         },
         crate::models::RepositoryInfo::new(base_path.to_path_buf(), false), // TODO: Proper repo info
         Arc::new(crate::repository::RealFileSystem),

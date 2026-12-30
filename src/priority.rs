@@ -1,8 +1,28 @@
 use git2;
 use regex;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use tracing::debug;
+
+/// Counts priority-rule regex compilations (used by tests; zero cost in release builds).
+#[doc(hidden)]
+pub static PRIORITY_REGEX_COMPILE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[doc(hidden)]
+pub fn reset_priority_regex_compile_count() {
+    PRIORITY_REGEX_COMPILE_COUNT.store(0, Ordering::SeqCst);
+}
+
+fn compile_priority_regex(pattern: &str) -> Option<regex::Regex> {
+    if cfg!(debug_assertions) {
+        PRIORITY_REGEX_COMPILE_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+    regex::Regex::new(pattern).ok()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PriorityRule {
@@ -10,18 +30,38 @@ pub struct PriorityRule {
     pub score: i32,
 }
 
+/// Pre-compiled priority rules for reuse across many files.
+#[derive(Debug, Clone, Default)]
+pub struct CompiledPriorityRules {
+    rules: Vec<(Option<regex::Regex>, i32)>,
+}
+
+impl CompiledPriorityRules {
+    pub fn new(rules: &[PriorityRule]) -> Self {
+        let rules = rules
+            .iter()
+            .map(|rule| (compile_priority_regex(&rule.pattern), rule.score))
+            .collect();
+        Self { rules }
+    }
+
+    pub fn priority_for(&self, path: &str) -> i32 {
+        let mut priority = 0;
+        for (regex, score) in &self.rules {
+            if let Some(re) = regex {
+                if re.is_match(path) {
+                    priority += score;
+                }
+            }
+        }
+        priority
+    }
+}
+
 /// Determine final priority of a file by scanning the priority list
 /// in descending order of score.
 pub fn get_file_priority(path: &str, rules: &[PriorityRule]) -> i32 {
-    let mut priority = 0;
-    for rule in rules {
-        if let Ok(re) = regex::Regex::new(&rule.pattern) {
-            if re.is_match(path) {
-                priority += rule.score;
-            }
-        }
-    }
-    priority
+    CompiledPriorityRules::new(rules).priority_for(path)
 }
 
 /// Calculate file priority including category-based offset
@@ -30,8 +70,21 @@ pub fn get_file_priority_with_category(
     rules: &[PriorityRule],
     category_weights: &crate::category::CategoryWeights,
 ) -> (i32, crate::category::FileCategory) {
+    get_file_priority_with_compiled_rules(
+        path,
+        &CompiledPriorityRules::new(rules),
+        category_weights,
+    )
+}
+
+/// Like [`get_file_priority_with_category`] but reuses pre-compiled regexes.
+pub fn get_file_priority_with_compiled_rules(
+    path: &str,
+    rules: &CompiledPriorityRules,
+    category_weights: &crate::category::CategoryWeights,
+) -> (i32, crate::category::FileCategory) {
     let category = crate::category::categorize_file(path);
-    let rule_priority = get_file_priority(path, rules);
+    let rule_priority = rules.priority_for(path);
     let category_offset = category_weights.get_offset(category);
     let total_priority = rule_priority + category_offset;
 

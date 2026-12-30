@@ -288,6 +288,8 @@ impl Default for OutputConfig {
 pub struct ProcessingConfig {
     /// Priority rules for file ordering
     pub priority_rules: Vec<crate::priority::PriorityRule>,
+    /// Pre-compiled priority rules (kept in sync in [`crate::pipeline::ProcessingContext::new`])
+    pub compiled_priority_rules: crate::priority::CompiledPriorityRules,
     /// Category-based priority weights
     pub category_weights: crate::category::CategoryWeights,
     /// Whether to enable debug output
@@ -306,6 +308,7 @@ impl Default for ProcessingConfig {
     fn default() -> Self {
         Self {
             priority_rules: Vec::new(),
+            compiled_priority_rules: crate::priority::CompiledPriorityRules::default(),
             category_weights: crate::category::CategoryWeights::default(),
             debug: false,
             parallel: true,

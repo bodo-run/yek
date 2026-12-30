@@ -541,6 +541,47 @@ mod priority_tests {
         // The function should not panic
         // We don't assert the exact result since corruption handling may vary
     }
+
+    /// Issue #273: parallel processing must compile each priority-rule regex once per run,
+    /// not once per file.
+    #[test]
+    fn test_parallel_processing_compiles_priority_regexes_once() {
+        use std::fs;
+        use tempfile::tempdir;
+        use yek::config::YekConfig;
+        use yek::parallel::process_files_parallel;
+        use yek::priority::{
+            reset_priority_regex_compile_count, PriorityRule, PRIORITY_REGEX_COMPILE_COUNT,
+        };
+
+        let dir = tempdir().unwrap();
+        for i in 0..20 {
+            fs::write(
+                dir.path().join(format!("file_{i}.rs")),
+                format!("fn f{i}() {{}}\n"),
+            )
+            .unwrap();
+        }
+
+        let rule_count: usize = 4;
+        let mut config = YekConfig::default();
+        config.input_paths = vec![dir.path().to_string_lossy().to_string()];
+        config.priority_rules = (0..rule_count)
+            .map(|n| PriorityRule {
+                pattern: format!(r"file_{n}\.rs"),
+                score: (n + 1) as i32,
+            })
+            .collect();
+
+        reset_priority_regex_compile_count();
+        process_files_parallel(dir.path(), &config, &HashMap::new()).unwrap();
+        let compiled = PRIORITY_REGEX_COMPILE_COUNT.load(std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(
+            compiled, rule_count,
+            "expected {rule_count} regex compilations (once per rule), got {compiled}"
+        );
+    }
 }
 
 // Priority 1: Critical Git integration error handling tests
