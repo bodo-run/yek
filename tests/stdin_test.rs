@@ -277,6 +277,80 @@ mod stdin_tests {
     }
 
     #[test]
+    fn test_input_list_relative_paths_stay_relative_in_output(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let nested = temp_dir.path().join("nested");
+        fs::create_dir_all(&nested)?;
+        fs::write(temp_dir.path().join("root.txt"), "Root listed content")?;
+        fs::write(nested.join("listed.txt"), "Nested listed content")?;
+
+        let list_path = temp_dir.path().join("paths.list");
+        fs::write(&list_path, b"root.txt\0nested/listed.txt\0")?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--no-config");
+        cmd.arg("--input-list").arg(&list_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains(">>>> root.txt"));
+        assert!(
+            stdout.contains(">>>> nested/listed.txt"),
+            "listed paths should stay relative to cwd, got: {stdout}"
+        );
+        let abs_marker = temp_dir.path().to_string_lossy();
+        assert!(
+            !stdout.contains(abs_marker.as_ref()),
+            "output must not embed absolute host paths"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_input_list_multiple_dirs_preserve_distinct_relative_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        let dir1 = temp_dir.path().join("dir_1");
+        let dir2 = temp_dir.path().join("dir_2");
+        fs::create_dir_all(&dir1)?;
+        fs::create_dir_all(&dir2)?;
+        fs::write(dir1.join("file_1"), "content one")?;
+        fs::write(dir2.join("file_1"), "content two")?;
+
+        let list_path = temp_dir.path().join("paths.list");
+        fs::write(&list_path, b"dir_1/file_1\0dir_2/file_1\0")?;
+
+        let mut cmd = Command::cargo_bin("yek")?;
+        cmd.current_dir(temp_dir.path());
+        cmd.arg("--no-config");
+        cmd.arg("--input-list").arg(&list_path);
+        cmd.stdout(Stdio::piped());
+
+        let output = cmd.output()?;
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let stdout = String::from_utf8(output.stdout)?;
+        assert!(stdout.contains(">>>> dir_1/file_1\ncontent one"));
+        assert!(stdout.contains(">>>> dir_2/file_1\ncontent two"));
+
+        Ok(())
+    }
+
+    #[test]
     fn test_input_list_preserves_positional_inputs() -> Result<(), Box<dyn std::error::Error>> {
         let temp_dir = tempdir()?;
         fs::write(temp_dir.path().join("positional.txt"), "Positional content")?;

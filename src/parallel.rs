@@ -113,23 +113,17 @@ impl ParallelFileProcessor {
     }
 
     fn resolve_literal_path(&self, path: &Path) -> Result<std::path::PathBuf> {
-        let absolute_path = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .unwrap_or_else(|_| Path::new(".").to_path_buf())
-                .join(path)
-        };
+        let mut resolved = path.to_path_buf();
 
-        if self.context.file_system.is_symlink(&absolute_path) {
-            Ok(self
+        if self.context.file_system.is_symlink(&resolved) {
+            resolved = self
                 .context
                 .file_system
-                .resolve_symlink(&absolute_path)
-                .unwrap_or(absolute_path))
-        } else {
-            Ok(absolute_path)
+                .resolve_symlink(&resolved)
+                .unwrap_or(resolved);
         }
+
+        Ok(resolved)
     }
 
     /// Determine the base directory for relative path calculations
@@ -505,9 +499,16 @@ fn processing_context_from_config(
     base_path: &Path,
     config: &crate::config::YekConfig,
 ) -> ProcessingContext {
+    let all_input_paths: Vec<String> = config
+        .input_paths
+        .iter()
+        .chain(config.input_list_paths.iter())
+        .cloned()
+        .collect();
+
     ProcessingContext::new(
         InputConfig {
-            input_paths: config.input_paths.clone(),
+            input_paths: all_input_paths,
             ignore_patterns: config
                 .ignore_patterns
                 .iter()
