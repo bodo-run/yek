@@ -1,4 +1,5 @@
 use crate::{
+    defaults::DEFAULT_IGNORE_PATTERNS,
     models::{InputConfig, OutputConfig, ProcessedFile, ProcessingConfig},
     pipeline::ProcessingContext,
 };
@@ -412,19 +413,36 @@ impl ParallelFileProcessor {
         ignored_by_pattern || is_binary
     }
 
-    /// Build gitignore for a directory
+    /// Build gitignore for a directory. The last matching rule wins, so a `!` line in .gitignore
+    /// can bring back a file that a built-in pattern ignores, but not one that the user ignores.
     fn build_gitignore(&self, dir_path: &Path) -> Result<Arc<ignore::gitignore::Gitignore>> {
         let mut gitignore_builder = GitignoreBuilder::new(dir_path);
 
-        // Add custom patterns
-        for pattern in &self.context.input_config.ignore_patterns {
-            gitignore_builder.add_line(None, &pattern.to_string())?;
+        // `YekConfig::init_config` puts the built-in patterns before the user's
+        let patterns = &self.context.input_config.ignore_patterns;
+        let has_built_in = patterns
+            .iter()
+            .map(|pattern| pattern.as_str())
+            .take(DEFAULT_IGNORE_PATTERNS.len())
+            .eq(DEFAULT_IGNORE_PATTERNS.iter().copied());
+        let (built_in, custom) = patterns.split_at(if has_built_in {
+            DEFAULT_IGNORE_PATTERNS.len()
+        } else {
+            0
+        });
+
+        for pattern in built_in {
+            gitignore_builder.add_line(None, pattern.as_str())?;
         }
 
         // Add .gitignore file if it exists
         let gitignore_file = dir_path.join(".gitignore");
         if self.context.file_system.path_exists(&gitignore_file) {
             gitignore_builder.add(&gitignore_file);
+        }
+
+        for pattern in custom {
+            gitignore_builder.add_line(None, pattern.as_str())?;
         }
 
         Ok(Arc::new(gitignore_builder.build()?))
