@@ -463,6 +463,74 @@ mod e2e_tests {
     }
 
     #[test]
+    fn test_ignore_patterns_win_over_gitignore_allowlist() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // The rules and paths from issue #241
+        let temp_dir = tempdir()?;
+        let leaked = temp_dir
+            .path()
+            .join("TypeScript/tests/cases/projects/NodeModulesSearch/node_modules/m1");
+        fs::create_dir_all(&leaked)?;
+        fs::write(leaked.join("index.js"), "ignored module")?;
+        fs::write(temp_dir.path().join("TypeScript/a.ts"), "ignored source")?;
+        fs::write(temp_dir.path().join("main.rs"), "fn main() {}")?;
+        fs::write(
+            temp_dir.path().join(".gitignore"),
+            "node_modules/\n!TypeScript/tests/cases/projects/NodeModulesSearch/**/*\n",
+        )?;
+
+        // Without the pattern, .gitignore decides
+        Command::cargo_bin("yek")?
+            .arg(temp_dir.path())
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("ignored module"));
+
+        Command::cargo_bin("yek")?
+            .arg(temp_dir.path())
+            .args(["--ignore-patterns", "TypeScript/**"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("fn main() {}"))
+            .stdout(predicate::str::contains("ignored").not());
+        Ok(())
+    }
+
+    #[test]
+    fn test_ignore_pattern_equal_to_a_built_in_wins_over_gitignore_allowlist(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        fs::write(temp_dir.path().join("LICENSE"), "License content")?;
+        fs::write(temp_dir.path().join(".gitignore"), "!LICENSE\n")?;
+
+        Command::cargo_bin("yek")?
+            .arg(temp_dir.path())
+            .args(["--ignore-patterns", "LICENSE"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("License content").not());
+        Ok(())
+    }
+
+    #[test]
+    fn test_unignore_patterns_win_over_ignore_patterns() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempdir()?;
+        fs::create_dir(temp_dir.path().join("docs"))?;
+        fs::write(temp_dir.path().join("docs/draft.md"), "draft content")?;
+        fs::write(temp_dir.path().join("docs/guide.md"), "guide content")?;
+
+        Command::cargo_bin("yek")?
+            .arg(temp_dir.path())
+            .args(["--ignore-patterns", "docs/**"])
+            .args(["--unignore-patterns", "docs/guide.md"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("guide content"))
+            .stdout(predicate::str::contains("draft content").not());
+        Ok(())
+    }
+
+    #[test]
     fn test_windows_path_normalization() -> Result<(), Box<dyn std::error::Error>> {
         let temp_dir = tempdir()?;
         fs::write(temp_dir.path().join("LICENSE"), "License content")?;
