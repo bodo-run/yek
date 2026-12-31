@@ -124,13 +124,12 @@ impl FileSystem for RealFileSystem {
 
 /// Real Git operations implementation
 pub struct RealGitOperations {
-    repository: git2::Repository,
     repo_path: PathBuf,
 }
 
 impl RealGitOperations {
     pub fn new(repo_path: &Path) -> Result<Self> {
-        let repository = git2::Repository::open(repo_path).map_err(|e| {
+        git2::Repository::open(repo_path).map_err(|e| {
             anyhow!(
                 "Failed to open git repository at '{}': {}",
                 repo_path.display(),
@@ -139,7 +138,6 @@ impl RealGitOperations {
         })?;
 
         Ok(Self {
-            repository,
             repo_path: repo_path.to_path_buf(),
         })
     }
@@ -151,53 +149,14 @@ impl GitOperations for RealGitOperations {
     }
 
     fn get_file_commit_times(&self, max_commits: usize) -> Result<HashMap<String, u64>> {
-        let mut revwalk = self
-            .repository
-            .revwalk()
-            .map_err(|e| anyhow!("Failed to create revision walker: {}", e))?;
-
-        revwalk
-            .push_head()
-            .map_err(|e| anyhow!("Failed to push HEAD to revision walker: {}", e))?;
-
-        revwalk
-            .set_sorting(git2::Sort::TIME)
-            .map_err(|e| anyhow!("Failed to set sorting for revision walker: {}", e))?;
-
-        let mut commit_times = HashMap::new();
-
-        for (commits_processed, oid_result) in revwalk.enumerate() {
-            if commits_processed >= max_commits {
-                break;
-            }
-
-            let oid = oid_result.map_err(|e| anyhow!("Error during revision walk: {}", e))?;
-
-            let commit = self
-                .repository
-                .find_commit(oid)
-                .map_err(|e| anyhow!("Failed to find commit for OID {:?}: {}", oid, e))?;
-
-            let tree = commit
-                .tree()
-                .map_err(|e| anyhow!("Failed to get tree for commit {:?}: {}", oid, e))?;
-
-            let time = commit.time().seconds() as u64;
-
-            // Walk the tree to get file paths
-            tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
-                if let Some(name) = entry.name() {
-                    if entry.kind() == Some(git2::ObjectType::Blob) {
-                        let full_path = format!("{}{}", root, name);
-                        commit_times.entry(full_path).or_insert(time);
-                    }
-                }
-                git2::TreeWalkResult::Ok
-            })
-            .map_err(|e| anyhow!("Failed to walk commit tree: {}", e))?;
-        }
-
-        Ok(commit_times)
+        crate::priority::get_recent_commit_times_git2(&self.repo_path, max_commits).ok_or_else(
+            || {
+                anyhow!(
+                    "Failed to read Git history for '{}'",
+                    self.repo_path.display()
+                )
+            },
+        )
     }
 
     fn get_repository_root(&self) -> Result<PathBuf> {

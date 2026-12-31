@@ -1,7 +1,11 @@
 use git2;
+use path_slash::PathBufExt;
 use regex;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Component, Path, PathBuf},
+};
 use tracing::debug;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -93,27 +97,103 @@ pub fn compute_recentness_boost(
     result
 }
 
-/// Get the commit time of the most recent change to each file using git2.
-/// Returns a map from file path (relative to the repo root) → last commit Unix time.
-/// If Git or .git folder is missing, returns None instead of erroring.
-/// Only considers up to `max_commits` most recent commits.
-pub fn get_recent_commit_times_git2(
-    repo_path: &Path,
-    max_commits: usize,
-) -> Option<HashMap<String, u64>> {
-    // Walk up until you find a .git folder but not higher than the base of the given repo_path
-    let mut current_path = repo_path.to_path_buf();
-    while current_path.components().count() > 1 {
-        if current_path.join(".git").exists() {
-            break;
+/// Resolve a path to a normalized absolute path without touching the filesystem.
+pub(crate) fn absolute_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
         }
-        current_path = current_path.parent()?.to_path_buf();
     }
 
-    let repo = match git2::Repository::open(&current_path) {
+    if normalized.as_os_str().is_empty() {
+        absolute
+    } else {
+        normalized
+    }
+}
+
+/// Build a stable string key for a file path used by the recency boost map.
+pub(crate) fn path_key(path: &Path) -> String {
+    absolute_path(path).to_string_lossy().into_owned()
+}
+
+fn find_repo_root(repo_path: &Path) -> Option<PathBuf> {
+    let mut current = absolute_path(repo_path);
+    loop {
+        if current.join(".git").exists() {
+            return Some(current);
+        }
+        if !current.pop() {
+            return None;
+        }
+    }
+}
+
+fn git_path_string(path: &Path) -> String {
+    path.to_path_buf()
+        .to_slash()
+        .map(|value| value.into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().replace('\\', "/"))
+}
+
+fn record_git_change(
+    path: &Path,
+    seen: &mut HashSet<String>,
+    commit_times: &mut HashMap<String, u64>,
+    time: u64,
+) {
+    let key = git_path_string(path);
+    if seen.insert(key.clone()) {
+        commit_times.insert(key, time);
+    }
+}
+
+fn tombstone_git_path(path: &Path, seen: &mut HashSet<String>) {
+    seen.insert(git_path_string(path));
+}
+
+/// libgit2 presents a shallow boundary commit as having no parents. Check the
+/// raw commit header so we do not mistake it for a root commit.
+fn commit_has_recorded_parent(repo: &git2::Repository, oid: git2::Oid) -> bool {
+    let Ok(odb) = repo.odb() else {
+        return false;
+    };
+    let Ok(object) = odb.read(oid) else {
+        return false;
+    };
+    object
+        .data()
+        .split(|&byte| byte == b'\n')
+        .take_while(|line| !line.is_empty())
+        .any(|line| line.starts_with(b"parent "))
+}
+
+/// Get the commit time of the most recent change to each file using git2,
+/// together with the repository root the paths are relative to.
+pub(crate) fn get_recent_commit_times_git2_with_root(
+    repo_path: &Path,
+    max_commits: usize,
+) -> Option<(PathBuf, HashMap<String, u64>)> {
+    let repo_root = find_repo_root(repo_path)?;
+    let repo = match git2::Repository::open(&repo_root) {
         Ok(repo) => repo,
         Err(_) => {
-            debug!("Not a Git repository or unable to open: {:?}", current_path);
+            debug!("Not a Git repository or unable to open: {:?}", repo_root);
             return None;
         }
     };
@@ -121,21 +201,26 @@ pub fn get_recent_commit_times_git2(
     let mut revwalk = match repo.revwalk() {
         Ok(revwalk) => revwalk,
         Err(_) => {
-            debug!("Unable to get revwalk for: {:?}", current_path);
+            debug!("Unable to get revwalk for: {:?}", repo_root);
             return None;
         }
     };
 
     if let Err(e) = revwalk.push_head() {
-        debug!(
-            "Unable to push HEAD to revwalk: {:?} in {:?}",
-            e, current_path
-        );
+        debug!("Unable to push HEAD to revwalk: {:?} in {:?}", e, repo_root);
         return None;
     }
     revwalk.set_sorting(git2::Sort::TIME).ok()?;
+    if let Err(e) = revwalk.simplify_first_parent() {
+        debug!(
+            "Unable to simplify revwalk to first-parent history in {:?}: {:?}",
+            repo_root, e
+        );
+    }
 
+    let mut seen: HashSet<String> = HashSet::new();
     let mut commit_times = HashMap::new();
+
     for oid_result in revwalk.take(max_commits) {
         let oid = match oid_result {
             Ok(oid) => oid,
@@ -160,18 +245,79 @@ pub fn get_recent_commit_times_git2(
             }
         };
 
-        let time = commit.time().seconds() as u64;
-        tree.walk(git2::TreeWalkMode::PreOrder, |root, entry| {
-            if let Some(name) = entry.name() {
-                if entry.kind() == Some(git2::ObjectType::Blob) {
-                    let full_path = format!("{}{}", root, name);
-                    commit_times.entry(full_path).or_insert(time);
+        let parent_tree = if commit.parent_count() == 0 {
+            if commit_has_recorded_parent(&repo, oid) {
+                debug!(
+                    "Skipping shallow boundary commit {:?} with unavailable parent",
+                    oid
+                );
+                continue;
+            }
+            None
+        } else {
+            match commit.parent(0).and_then(|parent| parent.tree()) {
+                Ok(tree) => Some(tree),
+                Err(e) => {
+                    // The parent may be missing in a shallow clone. Do not treat
+                    // the boundary commit as if every file was added there.
+                    debug!(
+                        "Skipping commit {:?} with unavailable parent tree: {:?}",
+                        oid, e
+                    );
+                    continue;
                 }
             }
-            git2::TreeWalkResult::Ok
-        })
-        .ok()?;
+        };
+
+        let diff = match repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None) {
+            Ok(diff) => diff,
+            Err(e) => {
+                debug!("Failed to diff commit {:?}: {:?}", oid, e);
+                continue;
+            }
+        };
+
+        let time = commit.time().seconds().max(0) as u64;
+        for delta in diff.deltas() {
+            match delta.status() {
+                git2::Delta::Added | git2::Delta::Modified | git2::Delta::Typechange => {
+                    if let Some(path) = delta.new_file().path() {
+                        record_git_change(path, &mut seen, &mut commit_times, time);
+                    }
+                }
+                git2::Delta::Deleted => {
+                    if let Some(path) = delta.old_file().path() {
+                        tombstone_git_path(path, &mut seen);
+                    }
+                }
+                git2::Delta::Renamed => {
+                    if let Some(path) = delta.old_file().path() {
+                        tombstone_git_path(path, &mut seen);
+                    }
+                    if let Some(path) = delta.new_file().path() {
+                        record_git_change(path, &mut seen, &mut commit_times, time);
+                    }
+                }
+                git2::Delta::Copied => {
+                    if let Some(path) = delta.new_file().path() {
+                        record_git_change(path, &mut seen, &mut commit_times, time);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
-    Some(commit_times)
+    Some((repo_root, commit_times))
+}
+
+/// Get the commit time of the most recent change to each file using git2.
+/// Returns a map from file path (relative to the repo root) to last commit Unix time.
+/// If Git or .git folder is missing, returns None instead of erroring.
+/// Only considers up to `max_commits` most recent commits.
+pub fn get_recent_commit_times_git2(
+    repo_path: &Path,
+    max_commits: usize,
+) -> Option<HashMap<String, u64>> {
+    get_recent_commit_times_git2_with_root(repo_path, max_commits).map(|(_, times)| times)
 }
