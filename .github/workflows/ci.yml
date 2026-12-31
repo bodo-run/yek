@@ -76,9 +76,19 @@ jobs:
         run: cargo fmt --check
 
   test:
-    name: Test
+    name: ${{ matrix.name }}
     needs: determine-changes
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Test
+          - os: windows-latest
+            name: Test (Windows)
+    runs-on: ${{ matrix.os }}
+    # Keep Windows informational until the path fixes in #282 and #283 land.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     if: needs.determine-changes.outputs.only_docs != 'true'
     steps:
       - uses: actions/checkout@v4
@@ -106,7 +116,7 @@ jobs:
           echo "PKG_CONFIG_PATH=C:\OpenSSL\lib\pkgconfig" >> $env:GITHUB_ENV
 
       - name: Run tests
-        run: cargo test --verbose
+        run: cargo test --verbose --no-fail-fast
 
   build:
     name: Build
