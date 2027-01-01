@@ -16,15 +16,28 @@ use std::{
 use tracing::debug;
 
 /// Thread-safe file processor that fixes race conditions
-pub struct ParallelFileProcessor {
+pub struct ParallelFileProcessor<'a> {
     context: Arc<ProcessingContext>,
+    recentness_boost: Option<&'a HashMap<String, i32>>,
     file_counter: Arc<Mutex<HashMap<i32, usize>>>,
 }
 
-impl ParallelFileProcessor {
+impl<'a> ParallelFileProcessor<'a> {
     pub fn new(context: ProcessingContext) -> Self {
         Self {
             context: Arc::new(context),
+            recentness_boost: None,
+            file_counter: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn with_recentness_boost(
+        context: ProcessingContext,
+        recentness_boost: &'a HashMap<String, i32>,
+    ) -> Self {
+        Self {
+            context: Arc::new(context),
+            recentness_boost: Some(recentness_boost),
             file_counter: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -195,7 +208,8 @@ impl ParallelFileProcessor {
                     debug!("Skipping binary file: {rel_path}");
                     Ok(Vec::new())
                 } else {
-                    let processed_file = self.create_processed_file(&rel_path, &content)?;
+                    let processed_file =
+                        self.create_processed_file(file_path, &rel_path, &content)?;
                     Ok(vec![processed_file])
                 }
             }
@@ -291,7 +305,7 @@ impl ParallelFileProcessor {
         }
 
         // Calculate priority with category
-        let (priority, category) = self.calculate_priority_with_category(rel_path);
+        let (priority, category) = self.calculate_priority_with_category(file_path, rel_path);
 
         // Get thread-safe file index
         let file_index = self.get_next_file_index(priority);
@@ -307,7 +321,7 @@ impl ParallelFileProcessor {
 
     /// Calculate priority for a file (legacy method for backward compatibility)
     #[allow(dead_code)]
-    fn calculate_priority(&self, rel_path: &str) -> i32 {
+    fn calculate_priority(&self, file_path: &Path, rel_path: &str) -> i32 {
         let mut priority = 0;
 
         // Apply priority rules
@@ -320,7 +334,9 @@ impl ParallelFileProcessor {
         }
 
         // Apply git boost if available
-        if let Some(commit_time) = self.context.repository_info.commit_times.get(rel_path) {
+        if let Some(boost) = self.recentness_boost_for(file_path, rel_path) {
+            priority += boost;
+        } else if let Some(commit_time) = self.context.repository_info.commit_times.get(rel_path) {
             let max_boost = self.context.input_config.git_boost_max.unwrap_or(100);
             priority += self.calculate_git_boost(
                 *commit_time,
@@ -335,6 +351,7 @@ impl ParallelFileProcessor {
     /// Calculate priority for a file including category-based offset
     fn calculate_priority_with_category(
         &self,
+        file_path: &Path,
         rel_path: &str,
     ) -> (i32, crate::category::FileCategory) {
         use crate::priority::get_file_priority_with_category;
@@ -346,8 +363,11 @@ impl ParallelFileProcessor {
             &self.context.processing_config.category_weights,
         );
 
-        // Apply git boost if available
-        if let Some(commit_time) = self.context.repository_info.commit_times.get(rel_path) {
+        // Apply the precomputed recency boost, or fall back to commit times
+        // supplied directly through the processing context.
+        if let Some(boost) = self.recentness_boost_for(file_path, rel_path) {
+            priority += boost;
+        } else if let Some(commit_time) = self.context.repository_info.commit_times.get(rel_path) {
             let max_boost = self.context.input_config.git_boost_max.unwrap_or(100);
             priority += self.calculate_git_boost(
                 *commit_time,
@@ -357,6 +377,15 @@ impl ParallelFileProcessor {
         }
 
         (priority, category)
+    }
+
+    fn recentness_boost_for(&self, file_path: &Path, rel_path: &str) -> Option<i32> {
+        let boost_map = self.recentness_boost?;
+        let absolute_key = crate::priority::path_key(file_path);
+        boost_map
+            .get(&absolute_key)
+            .or_else(|| boost_map.get(rel_path))
+            .copied()
     }
 
     /// Calculate git boost for a file
@@ -431,8 +460,13 @@ impl ParallelFileProcessor {
     }
 
     /// Create a processed file with proper metadata
-    fn create_processed_file(&self, rel_path: &str, content: &[u8]) -> Result<ProcessedFile> {
-        let (priority, category) = self.calculate_priority_with_category(rel_path);
+    fn create_processed_file(
+        &self,
+        file_path: &Path,
+        rel_path: &str,
+        content: &[u8],
+    ) -> Result<ProcessedFile> {
+        let (priority, category) = self.calculate_priority_with_category(file_path, rel_path);
         let file_index = self.get_next_file_index(priority);
 
         Ok(ProcessedFile::new_with_category(
@@ -469,35 +503,38 @@ pub fn normalize_path(path: &Path, base: &Path) -> String {
 pub fn process_files_parallel(
     base_path: &Path,
     config: &crate::config::YekConfig,
-    _boost_map: &HashMap<String, i32>,
+    boost_map: &HashMap<String, i32>,
 ) -> Result<Vec<ProcessedFile>> {
     // This is a temporary bridge - in the final implementation,
     // this would be replaced with the new pipeline-based approach
-    let processor = ParallelFileProcessor::new(ProcessingContext::new(
-        InputConfig {
-            input_paths: config.input_paths.clone(),
-            ignore_patterns: config
-                .ignore_patterns
-                .iter()
-                .map(|s| glob::Pattern::new(s).unwrap())
-                .collect(),
-            binary_extensions: config.binary_extensions.iter().cloned().collect(),
-            max_git_depth: config.max_git_depth,
-            git_boost_max: config.git_boost_max,
-        },
-        OutputConfig::default(), // TODO: Convert from YekConfig
-        ProcessingConfig {
-            priority_rules: config.priority_rules.clone(),
-            category_weights: config.category_weights.clone().unwrap_or_default(),
-            debug: config.debug,
-            parallel: true,
-            max_threads: None,
-            memory_limit_mb: None,
-            batch_size: 1000,
-        },
-        crate::models::RepositoryInfo::new(base_path.to_path_buf(), false), // TODO: Proper repo info
-        Arc::new(crate::repository::RealFileSystem),
-    ));
+    let processor = ParallelFileProcessor::with_recentness_boost(
+        ProcessingContext::new(
+            InputConfig {
+                input_paths: config.input_paths.clone(),
+                ignore_patterns: config
+                    .ignore_patterns
+                    .iter()
+                    .map(|s| glob::Pattern::new(s).unwrap())
+                    .collect(),
+                binary_extensions: config.binary_extensions.iter().cloned().collect(),
+                max_git_depth: config.max_git_depth,
+                git_boost_max: config.git_boost_max,
+            },
+            OutputConfig::default(), // TODO: Convert from YekConfig
+            ProcessingConfig {
+                priority_rules: config.priority_rules.clone(),
+                category_weights: config.category_weights.clone().unwrap_or_default(),
+                debug: config.debug,
+                parallel: true,
+                max_threads: None,
+                memory_limit_mb: None,
+                batch_size: 1000,
+            },
+            crate::models::RepositoryInfo::new(base_path.to_path_buf(), false), // TODO: Proper repo info
+            Arc::new(crate::repository::RealFileSystem),
+        ),
+        boost_map,
+    );
 
     processor.process_files_parallel(base_path)
 }

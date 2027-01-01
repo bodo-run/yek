@@ -179,8 +179,9 @@ let mut result = String::with_capacity(self.content.len() + total_lines * (width
 Fixed race conditions in parallel processing:
 
 ```rust
-pub struct ParallelFileProcessor {
+pub struct ParallelFileProcessor<'a> {
     context: Arc<ProcessingContext>,
+    recentness_boost: Option<&'a HashMap<String, i32>>,
     file_counter: Arc<Mutex<HashMap<i32, usize>>>, // Thread-safe counters
 }
 ```

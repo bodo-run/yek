@@ -79,20 +79,26 @@ pub fn serialize_repo(config: &YekConfig) -> Result<(String, Vec<ProcessedFile>)
         }
     }
 
-    // Gather commit times from each input path that is a directory
+    // Gather commit times from each input path that is a directory. Keys are
+    // absolute so files from subdirectory inputs match the Git history entries.
     let combined_commit_times = config
         .input_paths
         .par_iter()
         .filter_map(|path_str| {
             let repo_path = Path::new(path_str);
-            if repo_path.is_dir() {
-                priority::get_recent_commit_times_git2(
-                    repo_path,
-                    config.max_git_depth.try_into().unwrap_or(0),
-                )
-            } else {
-                None
+            if !repo_path.is_dir() {
+                return None;
             }
+            let max_commits: usize = config.max_git_depth.try_into().unwrap_or(0);
+            let (repo_root, commit_times) =
+                priority::get_recent_commit_times_git2_with_root(repo_path, max_commits)?;
+            let repo_root = priority::absolute_path(&repo_root);
+            Some(
+                commit_times
+                    .into_iter()
+                    .map(|(rel_path, time)| (priority::path_key(&repo_root.join(rel_path)), time))
+                    .collect::<HashMap<String, u64>>(),
+            )
         })
         .flatten()
         .collect::<HashMap<String, u64>>();

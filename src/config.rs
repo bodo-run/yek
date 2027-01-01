@@ -207,6 +207,7 @@ impl YekConfig {
         let (mut cfg, config_path, _config_format) = YekConfig::parse_info();
 
         cfg.apply_config_bool_overrides(config_path.as_deref());
+        cfg.apply_config_scalar_defaults(config_path.as_deref());
 
         // Handle version flag
         if cfg.version {
@@ -324,6 +325,41 @@ impl YekConfig {
         self.line_numbers |= config_bool(&settings, "line_numbers", "line-numbers");
         self.tree_header |= config_bool(&settings, "tree_header", "tree-header");
         self.tree_only |= config_bool(&settings, "tree_only", "tree-only");
+    }
+
+    fn apply_config_scalar_defaults(&mut self, config_path: Option<&Path>) {
+        let settings = config_path.and_then(|path| {
+            ::config::Config::builder()
+                .add_source(::config::File::from(path).required(false))
+                .build()
+                .ok()
+        });
+
+        let max_git_depth = settings
+            .as_ref()
+            .and_then(|settings| config_int(settings, "max_git_depth", "max-git-depth"));
+        match max_git_depth {
+            Some(value) => {
+                self.max_git_depth = value.try_into().unwrap_or(DEFAULT_MAX_GIT_DEPTH);
+            }
+            None if self.max_git_depth == 0 => {
+                self.max_git_depth = DEFAULT_MAX_GIT_DEPTH;
+            }
+            None => {}
+        }
+
+        let git_boost_max = settings
+            .as_ref()
+            .and_then(|settings| config_int(settings, "git_boost_max", "git-boost-max"));
+        match git_boost_max {
+            Some(value) => {
+                self.git_boost_max = value.try_into().ok();
+            }
+            None if self.git_boost_max.is_none() => {
+                self.git_boost_max = Some(DEFAULT_GIT_BOOST_MAX);
+            }
+            None => {}
+        }
     }
 
     /// Compute a quick checksum for the input paths (files and directories).
@@ -699,11 +735,25 @@ impl YekConfig {
     }
 }
 
+const DEFAULT_MAX_GIT_DEPTH: i32 = 100;
+const DEFAULT_GIT_BOOST_MAX: i32 = 100;
+
 fn config_bool(settings: &::config::Config, snake_case_key: &str, kebab_case_key: &str) -> bool {
     settings
         .get_bool(snake_case_key)
         .or_else(|_| settings.get_bool(kebab_case_key))
         .unwrap_or(false)
+}
+
+fn config_int(
+    settings: &::config::Config,
+    snake_case_key: &str,
+    kebab_case_key: &str,
+) -> Option<i64> {
+    settings
+        .get_int(snake_case_key)
+        .or_else(|_| settings.get_int(kebab_case_key))
+        .ok()
 }
 
 #[cfg(test)]
@@ -737,5 +787,77 @@ mod bool_config_tests {
         cfg.apply_config_bool_overrides(Some(&path));
 
         assert!(!cfg.json && !cfg.debug && !cfg.line_numbers && !cfg.tree_header && !cfg.tree_only);
+    }
+}
+
+#[cfg(test)]
+mod scalar_config_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn config_from_file(contents: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yek.yaml");
+        fs::write(&path, contents).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn applies_default_git_history_settings_without_a_config_file() {
+        let mut cfg = YekConfig {
+            max_git_depth: 0,
+            git_boost_max: None,
+            ..Default::default()
+        };
+
+        cfg.apply_config_scalar_defaults(None);
+
+        assert_eq!(cfg.max_git_depth, DEFAULT_MAX_GIT_DEPTH);
+        assert_eq!(cfg.git_boost_max, Some(DEFAULT_GIT_BOOST_MAX));
+    }
+
+    #[test]
+    fn reads_kebab_case_git_history_settings_from_config_file() {
+        let (_dir, path) = config_from_file("max-git-depth: 7\ngit-boost-max: 42\n");
+        let mut cfg = YekConfig {
+            max_git_depth: 0,
+            git_boost_max: None,
+            ..Default::default()
+        };
+
+        cfg.apply_config_scalar_defaults(Some(&path));
+
+        assert_eq!(cfg.max_git_depth, 7);
+        assert_eq!(cfg.git_boost_max, Some(42));
+    }
+
+    #[test]
+    fn reads_snake_case_git_history_settings_from_config_file() {
+        let (_dir, path) = config_from_file("max_git_depth: 9\ngit_boost_max: 55\n");
+        let mut cfg = YekConfig {
+            max_git_depth: 0,
+            git_boost_max: None,
+            ..Default::default()
+        };
+
+        cfg.apply_config_scalar_defaults(Some(&path));
+
+        assert_eq!(cfg.max_git_depth, 9);
+        assert_eq!(cfg.git_boost_max, Some(55));
+    }
+
+    #[test]
+    fn keeps_explicit_zero_git_history_settings() {
+        let (_dir, path) = config_from_file("max-git-depth: 0\ngit-boost-max: 0\n");
+        let mut cfg = YekConfig {
+            max_git_depth: 0,
+            git_boost_max: None,
+            ..Default::default()
+        };
+
+        cfg.apply_config_scalar_defaults(Some(&path));
+
+        assert_eq!(cfg.max_git_depth, 0);
+        assert_eq!(cfg.git_boost_max, Some(0));
     }
 }
