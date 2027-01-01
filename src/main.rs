@@ -18,6 +18,7 @@ fn main() -> Result<()> {
 
     // 2) Initialize tracing:
     fmt::Subscriber::builder()
+        .with_writer(std::io::stderr)
         .with_max_level(if full_config.debug {
             Level::DEBUG
         } else {

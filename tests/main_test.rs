@@ -71,6 +71,28 @@ fn test_main_with_json_output() {
 }
 
 #[test]
+fn test_debug_keeps_json_stdout_parseable() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("test.txt"), "content").unwrap();
+
+    let result = Command::cargo_bin("yek")
+        .unwrap()
+        .current_dir(dir.path())
+        .env_remove("FORCE_TTY")
+        .args(["--no-config", "--debug", "--json", "test.txt"])
+        .assert()
+        .success();
+
+    let output = result.get_output();
+    let files: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        files,
+        serde_json::json!([{"filename": "test.txt", "content": "content"}])
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("DEBUG"));
+}
+
+#[test]
 fn test_main_with_tree_header() {
     use std::fs;
     use tempfile::tempdir;
