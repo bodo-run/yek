@@ -276,6 +276,61 @@ mod git_recency_tests {
     }
 
     #[test]
+    fn test_serialize_repo_boosts_symlinked_directory_input() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+
+        init_repo(&repo);
+        fs::write(repo.join("z_old.txt"), "old content").unwrap();
+        commit_all(&repo, "add old file", TIME_2020);
+        fs::write(repo.join("a_new.txt"), "new content").unwrap();
+        commit_all(&repo, "add new file", TIME_2021);
+
+        let link_dir = tempdir().unwrap();
+        let link = link_dir.path().join("repo-link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&repo, &link).unwrap();
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(&repo, &link).is_err() {
+                let status = StdCommand::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&link)
+                    .arg(&repo)
+                    .status()
+                    .expect("failed to create directory link");
+                assert!(status.success(), "failed to create symlink or junction");
+            }
+        }
+
+        let config = test_config(&link, Some(100), 100);
+        let (output, files) = serialize_repo(&config).unwrap();
+
+        let old = find_file(&files, "z_old.txt");
+        let new = find_file(&files, "a_new.txt");
+        assert_eq!(
+            new.priority - old.priority,
+            100,
+            "symlinked input directory should still receive Git recency boost: {:?}",
+            files
+        );
+        let old_marker = format!(">>>> {}", old.rel_path);
+        let new_marker = format!(">>>> {}", new.rel_path);
+        let old_pos = output
+            .find(&old_marker)
+            .unwrap_or_else(|| panic!("missing marker {old_marker:?} in output: {output}"));
+        let new_pos = output
+            .find(&new_marker)
+            .unwrap_or_else(|| panic!("missing marker {new_marker:?} in output: {output}"));
+        assert!(
+            old_pos < new_pos,
+            "recent file should appear later in output: {}",
+            output
+        );
+    }
+
+    #[test]
     fn test_serialize_repo_zero_git_boost_disables_reordering() {
         let dir = tempdir().unwrap();
         let repo = dir.path();

@@ -127,13 +127,37 @@ pub(crate) fn absolute_path(path: &Path) -> PathBuf {
     }
 }
 
+#[cfg(windows)]
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(not(windows))]
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
 /// Build a stable string key for a file path used by the recency boost map.
+/// Existing paths resolve symlinks and normalize the same way the file walker
+/// does, so symlinked input directories still match their Git history keys.
 pub(crate) fn path_key(path: &Path) -> String {
-    absolute_path(path).to_string_lossy().into_owned()
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| absolute_path(path));
+    strip_verbatim_prefix(&resolved)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn find_repo_root(repo_path: &Path) -> Option<PathBuf> {
-    let mut current = absolute_path(repo_path);
+    let mut current = std::fs::canonicalize(repo_path)
+        .map(|path| strip_verbatim_prefix(&path))
+        .unwrap_or_else(|_| absolute_path(repo_path));
     loop {
         if current.join(".git").exists() {
             return Some(current);
